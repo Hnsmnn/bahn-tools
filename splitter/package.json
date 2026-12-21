@@ -1,0 +1,15 @@
+{
+  "name": "split-ticket-finder",
+  "version": "1.0.0",
+  "description": "Lokaler Split-Ticket-Finder",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "db-vendo-client": "^6.11.3"
+  },
+  "type": "module",
+  "private": true
+}

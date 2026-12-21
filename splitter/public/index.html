@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Split-Ticket-Finder</title>
+<style>
+	:root { --fg:#1d232b; --muted:#5d6874; --line:#d9dee4; --bg:#f6f7f9; --card:#fff; --accent:#0b5cad; --ok:#1d7a3a; --warn:#9a5b00; }
+	@media (prefers-color-scheme: dark) { :root { --fg:#e6e9ed; --muted:#9aa5b1; --line:#323a44; --bg:#14181d; --card:#1c2128; --accent:#6fb1ff; --ok:#5fd08a; --warn:#f0b35a; } }
+	* { box-sizing: border-box; }
+	body { margin:0; font:16px/1.45 system-ui, sans-serif; color:var(--fg); background:var(--bg); }
+	main { max-width: 760px; margin: 0 auto; padding: 16px; }
+	h1 { font-size: 1.4rem; margin: 8px 0 4px; }
+	p.lead { color: var(--muted); margin: 0 0 16px; }
+	.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+	label { display:block; font-size: .85rem; color: var(--muted); margin-bottom: 4px; }
+	input, select, button { font: inherit; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%; }
+	button { background: var(--accent); color: #fff; border: 0; cursor: pointer; font-weight: 600; }
+	button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+	button:disabled { opacity: .5; cursor: default; }
+	.grid { display:grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+	.grid4 { display:grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+	@media (max-width: 560px) { .grid, .grid4 { grid-template-columns: 1fr; } }
+	.field { position: relative; }
+	.suggest { position:absolute; z-index:5; left:0; right:0; background:var(--card); border:1px solid var(--line); border-radius:8px; margin-top:2px; max-height: 240px; overflow:auto; }
+	.suggest div { padding: 8px 10px; cursor:pointer; }
+	.suggest div:hover { background: var(--bg); }
+	.journey { display:flex; justify-content:space-between; gap:10px; align-items:center; padding:10px 0; border-top:1px solid var(--line); }
+	.journey:first-child { border-top: 0; }
+	.journey button { width:auto; white-space:nowrap; }
+	.muted { color: var(--muted); font-size:.9rem; }
+	.price { font-variant-numeric: tabular-nums; font-weight: 600; }
+	progress { width:100%; height: 10px; }
+	#log { max-height: 220px; overflow:auto; font-size:.85rem; color: var(--muted); margin-top: 8px; }
+	.seg { padding:10px 0; border-top:1px solid var(--line); }
+	.big { font-size: 1.3rem; font-weight: 700; }
+	.ok { color: var(--ok); } .warn { color: var(--warn); }
+	.note { font-size:.85rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+	<h1>Split-Ticket-Finder</h1>
+	<p class="lead">Sucht für eine Verbindung, ob Einzeltickets für Teilstrecken (gleiche Züge) zusammen günstiger sind.</p>
+
+	<div class="card">
+		<div class="grid">
+			<div class="field"><label for="from">Von</label><input id="from" autocomplete="off" placeholder="z. B. Hamburg Hbf"><div class="suggest" hidden></div></div>
+			<div class="field"><label for="to">Nach</label><input id="to" autocomplete="off" placeholder="z. B. München Hbf"><div class="suggest" hidden></div></div>
+		</div>
+		<div class="grid4" style="margin-top:10px">
+			<div><label for="when">Abfahrt ab</label><input id="when" type="datetime-local"></div>
+			<div><label for="klasse">Klasse</label><select id="klasse"><option value="2">2. Klasse</option><option value="1">1. Klasse</option></select></div>
+			<div><label for="bahncard">BahnCard</label><select id="bahncard"><option value="">keine</option><option value="25">BahnCard 25</option><option value="50">BahnCard 50</option></select></div>
+			<div><label for="maxStops">Max. Trennpunkte</label><input id="maxStops" type="number" min="2" max="20" value="10"></div>
+		</div>
+		<p class="note">Mehr Trennpunkte finden eher Ersparnisse, brauchen aber deutlich mehr Anfragen (10 Punkte = 45 Anfragen, etwa 1 Minute).</p>
+		<button id="search" style="margin-top:6px">Verbindungen suchen</button>
+	</div>
+
+	<div class="card" id="journeysCard" hidden><div id="journeys"></div></div>
+
+	<div class="card" id="progressCard" hidden>
+		<div id="progressText" class="muted">Starte …</div>
+		<progress id="progress" value="0" max="1"></progress>
+		<div id="log"></div>
+	</div>
+
+	<div class="card" id="resultCard" hidden><div id="result"></div></div>
+
+	<p class="note">Hinweise: Preise stammen aus der inoffiziellen DB-Schnittstelle und können beim Buchen abweichen. Gebucht wird selbst auf bahn.de, jedes Teilstück einzeln mit genau diesem Zug. Bei mehreren Einzeltickets gelten die Fahrgastrechte je Ticket, nicht für die ganze Reise.</p>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const eur = (v) => v == null ? '–' : v.toLocaleString('de-DE', {style: 'currency', currency: 'EUR'});
+const time = (iso) => iso ? new Date(iso).toLocaleString('de-DE', {weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : '';
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const picked = {from: null, to: null};
+
+// Standard: morgen 8:00
+const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0);
+$('#when').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
+for (const key of ['from', 'to']) {
+	const input = $('#' + key);
+	const box = input.nextElementSibling;
+	let timer;
+	input.addEventListener('input', () => {
+		picked[key] = null;
+		clearTimeout(timer);
+		timer = setTimeout(async () => {
+			const q = input.value.trim();
+			if (q.length < 2) { box.hidden = true; return; }
+			try {
+				const list = await (await fetch('/api/locations?q=' + encodeURIComponent(q))).json();
+				box.innerHTML = list.map((l) => `<div data-id="${esc(l.id)}">${esc(l.name)}</div>`).join('');
+				box.hidden = list.length === 0;
+			} catch { box.hidden = true; }
+		}, 300);
+	});
+	box.addEventListener('click', (e) => {
+		const el = e.target.closest('div[data-id]');
+		if (!el) return;
+		picked[key] = el.dataset.id;
+		input.value = el.textContent;
+		box.hidden = true;
+	});
+	input.addEventListener('blur', () => setTimeout(() => { box.hidden = true; }, 200));
+}
+
+const params = () => new URLSearchParams({klasse: $('#klasse').value, bahncard: $('#bahncard').value});
+
+$('#search').addEventListener('click', async () => {
+	if (!picked.from || !picked.to) { alert('Bitte Start und Ziel aus der Vorschlagsliste wählen.'); return; }
+	const btn = $('#search');
+	btn.disabled = true; btn.textContent = 'Suche …';
+	$('#resultCard').hidden = true; $('#progressCard').hidden = true;
+	try {
+		const p = params();
+		p.set('from', picked.from); p.set('to', picked.to); p.set('when', new Date($('#when').value).toISOString());
+		const r = await fetch('/api/journeys?' + p);
+		const list = await r.json();
+		if (!r.ok) throw new Error(list.error);
+		$('#journeys').innerHTML = list.length ? list.map((j) => `
+			<div class="journey">
+				<div>
+					<div><b>${time(j.departure)}</b> → ${time(j.arrival)}</div>
+					<div class="muted">${esc(j.trains.join(', '))} · ${j.transfers} Umstieg(e) · ${j.stops} Halte</div>
+				</div>
+				<div style="text-align:right">
+					<div class="price">${j.partialFare ? 'Teilpreis' : eur(j.price)}</div>
+					<button class="secondary" data-id="${j.id}">Split prüfen</button>
+				</div>
+			</div>`).join('') : '<p class="muted">Keine Verbindungen gefunden.</p>';
+		$('#journeysCard').hidden = false;
+	} catch (err) {
+		alert('Fehler bei der Suche: ' + err.message);
+	} finally {
+		btn.disabled = false; btn.textContent = 'Verbindungen suchen';
+	}
+});
+
+let source;
+$('#journeys').addEventListener('click', (e) => {
+	const btn = e.target.closest('button[data-id]');
+	if (!btn) return;
+	if (source) source.close();
+	$('#resultCard').hidden = true;
+	$('#progressCard').hidden = false;
+	$('#log').innerHTML = '';
+	$('#progress').value = 0;
+	source = new EventSource('/api/split?' + new URLSearchParams({id: btn.dataset.id, maxStops: $('#maxStops').value}));
+	source.onmessage = (m) => {
+		const ev = JSON.parse(m.data);
+		if (ev.type === 'start') {
+			$('#progressText').textContent = `${ev.nodes.length} von ${ev.allStops} Halten als Trennpunkte, ${ev.requests} Anfragen …`;
+			$('#progress').max = ev.requests || 1;
+		} else if (ev.type === 'pair') {
+			$('#progress').value = ev.done;
+			$('#progressText').textContent = `Anfrage ${ev.done} von ${ev.total}`;
+			$('#log').insertAdjacentHTML('afterbegin', `<div>${esc(ev.label)}: ${ev.price != null ? eur(ev.price) : esc(ev.status)}</div>`);
+		} else if (ev.type === 'result') {
+			source.close();
+			showResult(ev);
+		}
+	};
+	source.onerror = () => { source.close(); $('#progressText').textContent = 'Verbindung zum Server abgebrochen.'; };
+});
+
+function showResult(r) {
+	let html;
+	if (r.best == null) {
+		html = '<p>Keine vollständige Kombination mit Preisen gefunden.</p>';
+	} else if (r.segments.length <= 1 || (r.saving != null && r.saving <= 0)) {
+		html = `<p class="big">Kein Split günstiger.</p><p>Durchgehender Preis: <b>${eur(r.direct)}</b></p>`;
+	} else {
+		html = `<p class="big ok">${eur(r.best)} statt ${eur(r.direct)} (${eur(r.saving)} gespart)</p>
+			<p class="muted">${r.segments.length} Einzeltickets, jeweils mit genau diesen Zügen buchen:</p>` +
+			r.segments.map((s, i) => `<div class="seg">
+				<div><b>${i + 1}. ${esc(s.from)} → ${esc(s.to)}</b> <span class="price" style="float:right">${eur(s.price)}</span></div>
+				<div class="muted">${time(s.departure)} → ${time(s.arrival)} · ${esc(s.trains.join(', '))}</div>
+			</div>`).join('');
+		if (r.direct == null) html += '<p class="warn">Für die Gesamtstrecke gab es keinen Preis zum Vergleich.</p>';
+	}
+	html += `<p class="note">Geprüfte Trennpunkte: ${esc(r.consideredStops.join(', '))}</p>`;
+	$('#result').innerHTML = html;
+	$('#resultCard').hidden = false;
+}
+</script>
+</body>
+</html>

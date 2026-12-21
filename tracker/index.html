@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Offene Bahntickets</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#0b5cad">
+<style>
+	:root { --fg:#1d232b; --muted:#5d6874; --line:#d9dee4; --bg:#f6f7f9; --card:#fff; --accent:#0b5cad; --ok:#1d7a3a; --warn:#9a5b00; --bad:#b3261e; }
+	@media (prefers-color-scheme: dark) { :root { --fg:#e6e9ed; --muted:#9aa5b1; --line:#323a44; --bg:#14181d; --card:#1c2128; --accent:#6fb1ff; --ok:#5fd08a; --warn:#f0b35a; --bad:#ff8a80; } }
+	* { box-sizing: border-box; }
+	body { margin:0; font:16px/1.45 system-ui, sans-serif; color:var(--fg); background:var(--bg); }
+	main { max-width: 720px; margin: 0 auto; padding: 16px 16px 80px; }
+	header { display:flex; justify-content:space-between; align-items:center; gap: 10px; }
+	h1 { font-size: 1.35rem; margin: 8px 0; }
+	h2 { font-size: 1.05rem; margin: 0 0 10px; }
+	.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+	label { display:block; font-size: .85rem; color: var(--muted); margin-bottom: 4px; }
+	input, select, textarea, button { font: inherit; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%; }
+	button { background: var(--accent); color: #fff; border: 0; cursor: pointer; font-weight: 600; width: auto; }
+	button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+	button.plain { background: transparent; color: var(--muted); border: 1px solid var(--line); font-weight: 500; }
+	.grid { display:grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+	@media (max-width: 520px) { .grid { grid-template-columns: 1fr; } }
+	.row { display:flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+	.ticket { border-top: 1px solid var(--line); padding: 12px 0; }
+	.ticket:first-child { border-top: 0; padding-top: 0; }
+	.route { font-weight: 600; }
+	.muted { color: var(--muted); font-size: .9rem; }
+	.badge { display:inline-block; font-size:.8rem; font-weight:600; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; }
+	.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+	.ticket .row button { padding: 6px 10px; font-size: .9rem; }
+	details summary { cursor: pointer; color: var(--muted); }
+	pre { white-space: pre-wrap; font-size: .8rem; max-height: 220px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 8px; }
+	.note { font-size: .85rem; color: var(--muted); }
+	.tabs { display:flex; gap: 6px; margin-bottom: 10px; }
+	.tabs button { padding: 6px 12px; }
+	.tabs button[aria-pressed="false"] { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+	#formCard[hidden] { display:none; }
+</style>
+</head>
+<body>
+<main>
+	<header>
+		<h1>Offene Bahntickets</h1>
+		<button id="addBtn">+ Ticket</button>
+	</header>
+	<p class="note" style="margin-top:0">Tickets mit aufgehobener Zugbindung: laut bahn.de bis zu einem Jahr nach dem ursprünglichen Reisedatum nutzbar. Daten bleiben nur auf diesem Gerät.</p>
+
+	<div class="card" id="notifyCard" hidden>
+		<h2>Erinnerungen</h2>
+		<p class="muted" id="notifyText"></p>
+		<div class="row">
+			<button id="notifyBtn">Mitteilungen erlauben</button>
+			<button class="secondary" id="icsAllBtn">Alle in Kalender (.ics)</button>
+		</div>
+	</div>
+
+	<div class="card" id="formCard" hidden>
+		<h2 id="formTitle">Ticket hinzufügen</h2>
+		<div style="margin-bottom:12px">
+			<label for="pdf">PDF-Ticket einlesen (optional)</label>
+			<input id="pdf" type="file" accept="application/pdf">
+			<p class="note" id="pdfStatus"></p>
+			<details id="rawBox" hidden><summary>Erkannter Text aus dem PDF</summary><pre id="raw"></pre></details>
+		</div>
+		<form id="form">
+			<input type="hidden" name="id">
+			<div class="grid">
+				<div><label>Von</label><input name="from" required placeholder="z. B. Köln Hbf"></div>
+				<div><label>Nach</label><input name="to" required placeholder="z. B. Berlin Hbf"></div>
+			</div>
+			<div class="grid">
+				<div><label>Ursprüngliches Reisedatum</label><input name="travelDate" type="date" required></div>
+				<div><label>Ticketart</label>
+					<select name="ticketType"><option>Sparpreis</option><option>Super Sparpreis</option><option>Flexpreis</option><option>Sonstiges</option></select></div>
+			</div>
+			<div class="grid">
+				<div><label>Klasse</label><select name="klasse"><option value="2">2. Klasse</option><option value="1">1. Klasse</option></select></div>
+				<div><label>Preis (€)</label><input name="price" inputmode="decimal" placeholder="optional"></div>
+			</div>
+			<div class="grid">
+				<div><label>Auftragsnummer</label><input name="orderNo" placeholder="optional"></div>
+				<div><label>Grund</label><input name="reason" placeholder="z. B. Zugausfall ICE 123"></div>
+			</div>
+			<div style="margin-bottom:10px"><label>Notiz</label><textarea name="notes" rows="2" placeholder="z. B. Bestätigung vom Zugbegleiter, Bescheinigung Reisezentrum"></textarea></div>
+			<div class="row">
+				<button type="submit">Speichern</button>
+				<button type="button" class="plain" id="cancelBtn">Abbrechen</button>
+			</div>
+		</form>
+	</div>
+
+	<div class="tabs" role="group">
+		<button data-filter="offen" aria-pressed="true">Offen</button>
+		<button data-filter="genutzt" aria-pressed="false">Genutzt</button>
+		<button data-filter="alle" aria-pressed="false">Alle</button>
+	</div>
+	<div class="card" id="list"></div>
+
+	<div class="card">
+		<h2>Sicherung</h2>
+		<p class="note">Die Tickets liegen nur im Browser dieses Geräts. Beim Löschen der Browserdaten sind sie weg, daher ab und zu sichern.</p>
+		<div class="row">
+			<button class="secondary" id="exportBtn">Sicherung herunterladen</button>
+			<button class="plain" type="button" id="importBtn">Sicherung einspielen</button>
+			<input type="file" id="importFile" accept="application/json" hidden>
+		</div>
+	</div>
+</main>
+<script src="core.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
