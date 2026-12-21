@@ -1,11 +1,13 @@
-// Split-Finder in der App: fragt die DB direkt vom Handy aus ab (über CapacitorHttp,
-// damit der Browser-Schutz CORS nicht greift). Logik: ../../splitter/split.js
+// Split-Finder in der App. Standard: Abfragen über bahn.de im App-Browser (bahnweb.js).
+// Was die DB nicht automatisch beantwortet, kann man selbst auf bahn.de nachsehen
+// und eintragen („Selbst prüfen“). Logik: ../../splitter/split.js
 import {createClient} from 'db-vendo-client';
 import {data as loyaltyCards} from 'db-vendo-client/format/loyalty-cards.js';
 import {profile as dbnav} from 'db-vendo-client/p/dbnav/index.js';
 import {profile as dbweb} from 'db-vendo-client/p/dbweb/index.js';
 import {profile as db} from 'db-vendo-client/p/db/index.js';
-import {findSplit} from '../../splitter/split.js';
+import {Browser} from '@capacitor/browser';
+import {findSplit, summarizeSplit} from '../../splitter/split.js';
 import {withWebTransport} from '../../splitter/web-transport.js';
 import {webAvailable, webTransport, resetWeb} from './bahnweb.js';
 
@@ -29,8 +31,33 @@ function queryOpts() {
 	const opts = {firstClass: $('#sKlasse').value === '1'};
 	const bc = $('#sBahncard').value;
 	if (bc) opts.loyaltyCard = {type: loyaltyCards.BAHNCARD, discount: Number(bc), class: opts.firstClass ? 1 : 2};
+	if ($('#sDTicket').checked) opts.deutschlandTicketDiscount = true;
 	return opts;
 }
+
+// Fertig ausgefüllte Suche auf bahn.de für ein Teilstück (gleiches Format, wie bahn.de
+// es selbst in die Adresszeile schreibt). BahnCard und Deutschlandticket muss man dort
+// ggf. selbst einstellen.
+function bahnSearchUrl(o, opts) {
+	const p2 = (n) => String(n).padStart(2, '0');
+	const d = new Date(o.departure);
+	const hd = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:00`;
+	const enc = encodeURIComponent;
+	const params = [
+		'sts=true', `so=${enc(o.from.name)}`, `zo=${enc(o.to.name)}`, `kl=${opts.firstClass ? 1 : 2}`, 'r=13:16:KLASSENLOS:1',
+		`soid=${enc(`A=1@O=${o.from.name}@L=${o.from.id}@`)}`, `zoid=${enc(`A=1@O=${o.to.name}@L=${o.to.id}@`)}`,
+		'sot=ST', 'zot=ST', `soei=${enc(o.from.id)}`, `zoei=${enc(o.to.id)}`, `hd=${hd}`, 'hza=D', 'hz=%5B%5D',
+		'ar=false', 's=true', 'd=false', 'vm=00,01,02,03,04,05,06,07,08,09', 'fm=false', 'bp=false',
+	];
+	return 'https://www.bahn.de/buchung/fahrplan/suche#' + params.join('&');
+}
+
+async function openExternal(url) {
+	try { await Browser.open({url}); } catch { window.open(url, '_blank'); }
+}
+
+// Zustand, den showResult braucht (Verbindungen, Protokoll)
+const state = {journeys: [], log: () => {}};
 
 function friendlyError(err) {
 	const msg = err?.message || String(err);
@@ -48,6 +75,8 @@ export function initSplitter() {
 	let journeys = [];
 	let cancelled = false;
 	let logLines = [];
+	$('#sDTicket').checked = localStorage.getItem('splitDTicket') === '1';
+	$('#sDTicket').addEventListener('change', () => localStorage.setItem('splitDTicket', $('#sDTicket').checked ? '1' : '0'));
 
 	if (!webAvailable) $('#sProfile option[value="web"]').disabled = true;
 	$('#sProfile').value = localStorage.getItem('splitProfile2') || (webAvailable ? 'web' : 'dbnav');
@@ -93,6 +122,7 @@ export function initSplitter() {
 			const opts = queryOpts();
 			const r = await client().journeys(picked.sFrom, picked.sTo, {...opts, departure: new Date($('#sWhen').value), stopovers: true, results: 6});
 			journeys = (r.journeys || []).map((j) => ({journey: j, opts}));
+			state.journeys = journeys;
 			$('#sJourneys').innerHTML = journeys.length ? journeys.map(({journey: j}, i) => {
 				const rides = j.legs.filter((l) => !l.walking && l.line);
 				return `<div class="journey">
@@ -145,12 +175,16 @@ export function initSplitter() {
 		const web = $('#sProfile').value === 'web';
 		const eurTxt = (p) => p ? `${eur(p.amount)}${p.partialFare ? ' (Teilpreis)' : ''}` : 'ohne Preis';
 		const log = (line) => { logLines.push(line); $('#log').insertAdjacentHTML('afterbegin', `<div>${esc(line)}</div>`); };
+		state.log = log;
+		entry.maxStops = Math.min(Math.max(Number($('#sMax').value) || 6, 2), 20);
+		const dticket = entry.opts.deutschlandTicketDiscount === true;
 		log(`${resume ? 'Fortsetzen' : 'Start'} ${new Date().toLocaleTimeString('de-DE')}, Schnittstelle: ${$('#sProfile').value}`);
 		try {
 			const result = await findSplit(client(), entry.journey, {
-				maxStops: Math.min(Math.max(Number($('#sMax').value) || 6, 2), 20),
+				maxStops: entry.maxStops,
 				queryOpts: entry.opts,
 				cache: entry.cache,
+				deutschlandTicket: dticket,
 				shouldStop: () => cancelled,
 				// Im App-Browser langsamer fragen, damit es wie normales Suchen bleibt
 				delayMs: web ? 2500 : 1200,
@@ -159,7 +193,7 @@ export function initSplitter() {
 				if (ev.type === 'start') {
 					$('#sProgressText').textContent = `${ev.nodes.length} Trennpunkte, ${ev.requests} Anfragen offen …`;
 					$('#sProgress').max = ev.requests || 1;
-					log(`Verbindung: ${eurTxt(ev.journeyPrice)}; Trennpunkte: ${ev.nodes.join(', ')}; schon geprüft: ${ev.cached}, offen: ${ev.requests}`);
+					log(`Verbindung: ${eurTxt(ev.journeyPrice)}; Trennpunkte: ${ev.nodes.join(', ')}; schon bekannt: ${ev.cached}${dticket ? ` (davon ${ev.dticket} nur Nahverkehr, Deutschlandticket)` : ''}, offen: ${ev.requests}`);
 				} else if (ev.type === 'blocked') {
 					log(`${ev.label}: abgelehnt (HTTP ${ev.code}). Die DB lässt gerade keine weiteren Abfragen zu, Suche pausiert.`);
 				} else if (ev.type === 'pair') {
@@ -190,11 +224,9 @@ export function initSplitter() {
 }
 
 function showResult(r, idx) {
+	const entry = state.journeys[idx];
+	entry.open = r.open;
 	let html = '';
-	if (!r.complete) {
-		html += `<p class="warn">Teilergebnis: ${r.open.length} Teilstück(e) noch nicht geprüft${r.blocked ? ', weil die DB weitere Abfragen gerade ablehnt' : ''}. In einigen Minuten „Fortsetzen“ tippen; bereits geprüfte Preise werden nicht erneut abgefragt.</p>
-			<button class="secondary" data-resume="${idx}" style="margin-bottom:10px">Fortsetzen</button>`;
-	}
 	if (r.best == null) {
 		html += '<p>Noch keine vollständige Kombination mit Preisen.</p>';
 	} else if (r.segments.length <= 1 || (r.saving != null && r.saving <= 0)) {
@@ -203,14 +235,67 @@ function showResult(r, idx) {
 		html += (r.direct != null
 			? `<p class="big ok">${eur(r.best)} statt ${eur(r.direct)} (${eur(r.saving)} gespart)</p>`
 			: `<p class="big">${eur(r.best)}</p><p class="warn">Für die Gesamtstrecke gab es keinen Preis zum Vergleich.</p>`) +
-			`<p class="muted">${r.segments.length} Einzeltickets, jeweils mit genau diesen Zügen buchen:</p>` +
-			r.segments.map((s, i) => `<div class="seg">
-				<div class="row" style="justify-content:space-between"><b>${i + 1}. ${esc(s.from)} → ${esc(s.to)}</b><span class="price">${eur(s.price)}</span></div>
-				<div class="muted">${time(s.departure)} → ${time(s.arrival)} · ${esc(s.trains.join(', '))}</div>
+			`<p class="muted">${r.segments.filter((x) => !x.dticket).length} Einzelticket(s), jeweils mit genau diesen Zügen buchen:</p>` +
+			r.segments.map((x, i) => `<div class="seg">
+				<div class="row" style="justify-content:space-between"><b>${i + 1}. ${esc(x.from)} → ${esc(x.to)}</b><span class="price">${x.dticket ? 'Deutschlandticket' : eur(x.price)}</span></div>
+				<div class="muted">${time(x.departure)} → ${time(x.arrival)} · ${esc(x.trains.join(', '))}${x.manual ? ' · Preis von Hand' : ''}</div>
 			</div>`).join('');
 	}
+
+	if (!r.complete) {
+		const worth = r.open.filter((o) => o.threshold === null || o.threshold > 0);
+		const notWorth = r.open.filter((o) => o.threshold !== null && o.threshold <= 0);
+		const row = (o) => {
+			const k = r.open.indexOf(o);
+			const hint = o.threshold === null ? 'hängt von weiteren offenen Preisen ab'
+				: o.threshold > 0 ? `lohnt nur unter <b>${eur(o.threshold)}</b>` : 'lohnt nach bisherigen Preisen nicht';
+			return `<div class="manual">
+				<div><b>${esc(o.label)}</b></div>
+				<div class="muted">${time(o.departure)} · ${esc(o.trains.join(', '))} · ${hint}</div>
+				<div class="row" style="margin-top:6px">
+					<button class="secondary" data-open="${k}">Auf bahn.de suchen</button>
+					<input type="text" inputmode="decimal" placeholder="Preis €" data-price="${k}">
+					<button data-save="${k}">Übernehmen</button>
+					<button class="plain" data-none="${k}">Kein Angebot</button>
+				</div>
+			</div>`;
+		};
+		html += `<h2 style="margin-top:16px">Selbst prüfen (${r.open.length} offen)</h2>
+			<p class="note">${r.blocked ? 'Die DB lässt gerade keine weiteren automatischen Abfragen zu. ' : ''}Auf bahn.de den angegebenen Zug suchen (BahnCard${$('#sDTicket').checked ? ' und Deutschlandticket' : ''} dort ggf. einstellen) und den günstigsten Preis eintragen. Die Hinweise rechnen mit den bisher bekannten Preisen.</p>
+			<button class="plain" data-resume="${idx}" style="margin-bottom:6px">Automatisch fortsetzen</button>
+			${worth.map(row).join('')}
+			${notWorth.length ? `<details><summary>${notWorth.length} weitere, die sich nach bisherigen Preisen nicht lohnen</summary>${notWorth.map(row).join('')}</details>` : ''}`;
+	}
 	html += `<p class="note">Trennpunkte: ${esc(r.consideredStops.join(', '))}</p>`;
-	if (!r.complete) html += `<p class="note">Noch offen: ${esc(r.open.join('; '))}</p>`;
 	$('#sResult').innerHTML = html;
 	$('#sResultCard').hidden = false;
 }
+
+// Selbst prüfen: bahn.de öffnen, Preis übernehmen, „kein Angebot“
+function manualAction(e) {
+	const btn = e.target.closest('button[data-open], button[data-save], button[data-none]');
+	if (!btn) return;
+	const idx = Number($('#sResult [data-resume]')?.dataset.resume);
+	const entry = state.journeys[idx];
+	if (!entry?.open) return;
+	if (btn.dataset.open !== undefined) {
+		openExternal(bahnSearchUrl(entry.open[Number(btn.dataset.open)], entry.opts));
+		return;
+	}
+	const k = Number(btn.dataset.save ?? btn.dataset.none);
+	const o = entry.open[k];
+	if (btn.dataset.save !== undefined) {
+		const raw = $(`#sResult input[data-price="${k}"]`).value.replace(',', '.').replace(/[^\d.]/g, '');
+		const price = Number(raw);
+		if (!raw || !Number.isFinite(price)) { alert('Bitte einen Preis eingeben, z. B. 19,99'); return; }
+		entry.cache.set(o.key, {price, status: 'von Hand'});
+		state.log(`${o.label}: ${eur(price)} (von Hand)`);
+	} else {
+		entry.cache.set(o.key, {price: null, status: 'von Hand: kein Angebot'});
+		state.log(`${o.label}: kein Angebot (von Hand)`);
+	}
+	const r = summarizeSplit(entry.journey, {maxStops: entry.maxStops, queryOpts: entry.opts, cache: entry.cache,
+		deutschlandTicket: entry.opts.deutschlandTicketDiscount === true});
+	showResult(r, idx);
+}
+document.addEventListener('click', (e) => { if (e.target.closest('#sResult')) manualAction(e); });

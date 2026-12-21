@@ -58,6 +58,9 @@
 	.full { width: 100%; }
 	#viewer { position: fixed; inset: 0; background: #000c; z-index: 50; overflow: auto; padding: calc(56px + env(safe-area-inset-top)) 8px 16px; }
 	#viewer canvas { display: block; width: 100%; height: auto; margin: 0 auto 8px; background: #fff; }
+	.manual { border-top:1px solid var(--line); padding:10px 0; }
+	.manual .row input { width: 7em; }
+	.manual .row button { padding: 7px 10px; font-size: .9rem; }
 	#viewerClose { position: fixed; top: calc(8px + env(safe-area-inset-top)); right: 8px; z-index: 51; }
 </style>
 </head>
@@ -148,6 +151,7 @@
 				<div><label for="sBahncard">BahnCard</label><select id="sBahncard"><option value="">keine</option><option value="25">BahnCard 25</option><option value="50">BahnCard 50</option></select></div>
 				<div><label for="sMax">Max. Trennpunkte</label><input id="sMax" type="number" min="2" max="20" value="6" inputmode="numeric"></div>
 			</div>
+			<label style="display:flex;gap:8px;align-items:center;color:var(--fg);font-size:.95rem;margin-bottom:10px"><input type="checkbox" id="sDTicket" style="width:auto"> Ich habe ein Deutschlandticket (Nahverkehr zählt mit 0 €)</label>
 			<details style="margin-bottom:10px"><summary>Schnittstelle</summary>
 				<label for="sProfile" style="margin-top:8px">DB-Schnittstelle (bei Fehlern wechseln)</label>
 				<select id="sProfile"><option value="web">bahn.de im App-Browser (empfohlen)</option><option value="dbnav">DB Navigator (dbnav)</option><option value="dbweb">bahn.de (dbweb)</option><option value="db">DB Navigator + RIS (db)</option></select>

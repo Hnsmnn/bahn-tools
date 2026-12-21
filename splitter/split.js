@@ -89,6 +89,37 @@ function expectedTrains(journey, a, b) {
 	return keys;
 }
 
+// Im Deutschlandticket enthalten: Nahverkehr (RE/RB/S-Bahn/U-Bahn/Tram/Bus/Fähre).
+// Nicht enthalten: ICE, IC/EC, IR/FlixTrain ("regionalExpress" in db-vendo-client), Rufbus/Taxi.
+// Einzelne Ausnahmen (z. B. zuschlagpflichtige Sonderzüge) erkennt die App nicht.
+const DTICKET_PRODUCTS = new Set(['regional', 'suburban', 'subway', 'tram', 'bus', 'ferry']);
+
+function ridesBetween(journey, a, b) {
+	const rides = [];
+	for (let li = a.departLeg; li !== null && li <= b.arriveLeg; li++) {
+		const leg = journey.legs[li];
+		if (leg && isRide(leg)) rides.push(leg);
+	}
+	return rides;
+}
+
+const coveredByDTicket = (journey, a, b) => {
+	if (a.departLeg === null || b.arriveLeg === null) return false;
+	const rides = ridesBetween(journey, a, b);
+	return rides.length > 0 && rides.every((l) => DTICKET_PRODUCTS.has(l.line.product));
+};
+
+// Teilstücke nur mit Nahverkehr kosten mit Deutschlandticket nichts: ohne Abfrage eintragen.
+function fillDTicket(journey, prep, cache) {
+	const {nodes, pairs, keyOf} = prep;
+	for (const [i, j] of pairs) {
+		const key = keyOf(nodes[i], nodes[j]);
+		if (!cache.has(key) && coveredByDTicket(journey, nodes[i], nodes[j])) {
+			cache.set(key, {price: 0, status: 'Deutschlandticket'});
+		}
+	}
+}
+
 // Passt eine gefundene Verbindung zu denselben Zügen und derselben Abfahrtszeit?
 function matches(candidate, expKeys, plannedDep) {
 	const rides = candidate.legs.filter(isRide);
@@ -156,19 +187,15 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 		onBlocked = async () => {}, // z. B. Browser-Sitzung für den nächsten Versuch neu laden
 		cache = new Map(), // Ergebnisse je Teilstück; mit derselben Map lässt sich eine Suche fortsetzen
 		maxConsecutiveErrors = 4,
+		deutschlandTicket = false, // Nahverkehr kostenlos; zusätzlich queryOpts.deutschlandTicketDiscount setzen
 	} = opts;
 
-	const all = buildNodes(journey);
-	const nodes = selectNodes(all, maxStops);
-	const n = nodes.length;
-	const optsKey = JSON.stringify(queryOpts);
-	const keyOf = (a, b) => `${a.stop.id}|${b.stop.id}|${a.plannedDeparture}|${optsKey}`;
-
-	// Preis der Gesamtstrecke ist aus der Verbindungssuche bekannt: nicht erneut fragen.
-	const journeyPrice = priceOf(journey);
-	const pairs = orderPairs(n).filter(([i, j]) => !(i === 0 && j === n - 1 && journeyPrice !== null));
+	const prep = prepare(journey, maxStops, queryOpts);
+	const {all, nodes, keyOf, pairs} = prep;
+	if (deutschlandTicket) fillDTicket(journey, prep, cache);
 	const todo = pairs.filter(([i, j]) => !cache.has(keyOf(nodes[i], nodes[j])));
 	onProgress({type: 'start', nodes: nodes.map((x) => x.stop.name), allStops: all.length,
+		dticket: deutschlandTicket ? [...cache.values()].filter((c) => c.status === 'Deutschlandticket').length : 0,
 		requests: todo.length, cached: pairs.length - todo.length, journeyPrice: journey.price || null});
 
 	let consecutiveErrors = 0;
@@ -230,18 +257,74 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 		await sleep(delayMs);
 	}
 
-	// Kanten aus allen bekannten Preisen (auch aus früheren Durchläufen)
+	return summarizeSplit(journey, {maxStops, queryOpts, cache, blocked, deutschlandTicket});
+}
+
+// Gemeinsame Vorbereitung: Trennpunkte, Teilstücke, Schlüssel für den Zwischenspeicher.
+function prepare(journey, maxStops, queryOpts) {
+	const all = buildNodes(journey);
+	const nodes = selectNodes(all, maxStops);
+	const n = nodes.length;
+	const optsKey = JSON.stringify(queryOpts);
+	const keyOf = (a, b) => `${a.stop.id}|${b.stop.id}|${a.plannedDeparture}|${optsKey}`;
+	// Preis der Gesamtstrecke ist aus der Verbindungssuche bekannt: nicht erneut fragen.
+	const journeyPrice = priceOf(journey);
+	const pairs = orderPairs(n).filter(([i, j]) => !(i === 0 && j === n - 1 && journeyPrice !== null));
+	return {all, nodes, n, keyOf, journeyPrice, pairs};
+}
+
+/**
+ * Ergebnis aus allen bekannten Preisen (automatisch abgefragt oder von Hand
+ * eingetragen), ohne neue Abfragen. Für offene Teilstücke wird berechnet, unter
+ * welchem Preis sie mit den bekannten Preisen die beste Kombination unterbieten würden.
+ * Ein von Hand eingetragener Preis: cache.set(open[k].key, {price, status: 'von Hand'}).
+ */
+function summarizeSplit(journey, {maxStops = 10, queryOpts = {}, cache = new Map(), blocked = null, deutschlandTicket = false} = {}) {
+	const prep = prepare(journey, maxStops, queryOpts);
+	const {all, nodes, n, keyOf, journeyPrice, pairs} = prep;
+	if (deutschlandTicket) fillDTicket(journey, prep, cache);
 	const edges = new Map();
 	if (journeyPrice !== null) edges.set(`0-${n - 1}`, {price: journeyPrice});
 	for (const [i, j] of pairs) {
 		const c = cache.get(keyOf(nodes[i], nodes[j]));
 		if (c && c.price !== null && c.price !== undefined) edges.set(`${i}-${j}`, c);
 	}
-	const open = pairs.filter(([i, j]) => !cache.has(keyOf(nodes[i], nodes[j])))
-		.map(([i, j]) => `${nodes[i].stop.name} → ${nodes[j].stop.name}`);
 
 	const direct = journeyPrice ?? edges.get(`0-${n - 1}`)?.price ?? null;
 	const best = cheapestCombination(n, edges);
+	const bestTotal = best ? best.total : direct;
+
+	// Günstigste bekannte Wege vom Start zu jedem Knoten und von jedem Knoten zum Ziel
+	const distF = Array(n).fill(Infinity);
+	const distB = Array(n).fill(Infinity);
+	distF[0] = 0;
+	for (let j = 1; j < n; j++) for (let i = 0; i < j; i++) {
+		const e = edges.get(`${i}-${j}`);
+		if (e && distF[i] + e.price < distF[j]) distF[j] = distF[i] + e.price;
+	}
+	distB[n - 1] = 0;
+	for (let i = n - 2; i >= 0; i--) for (let j = i + 1; j < n; j++) {
+		const e = edges.get(`${i}-${j}`);
+		if (e && distB[j] + e.price < distB[i]) distB[i] = distB[j] + e.price;
+	}
+
+	const open = pairs.filter(([i, j]) => !cache.has(keyOf(nodes[i], nodes[j]))).map(([i, j]) => {
+		const a = nodes[i];
+		const b = nodes[j];
+		const rest = distF[i] + distB[j];
+		const threshold = (bestTotal != null && Number.isFinite(rest)) ? Math.round((bestTotal - rest) * 100) / 100 : null;
+		return {
+			key: keyOf(a, b),
+			label: `${a.stop.name} → ${b.stop.name}`,
+			from: a.stop, to: b.stop,
+			departure: a.plannedDeparture, arrival: b.plannedArrival,
+			trains: expectedTrains(journey, a, b),
+			// lohnt nur, wenn der Preis darunter liegt; <= 0: nach bekannten Preisen nicht lohnend;
+			// null: hängt von weiteren offenen Teilstücken ab
+			threshold,
+		};
+	}).sort((x, y) => (y.threshold ?? -1e9) - (x.threshold ?? -1e9));
+
 	const segments = best ? best.path.map(([i, j]) => {
 		const e = edges.get(`${i}-${j}`);
 		return {
@@ -251,6 +334,8 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 			arrival: nodes[j].plannedArrival,
 			trains: e.walk ? ['Fußweg'] : expectedTrains(journey, nodes[i], nodes[j]),
 			price: e.price,
+			manual: e.status === 'von Hand',
+			dticket: e.status === 'Deutschlandticket',
 		};
 	}) : [];
 	return {
@@ -261,9 +346,9 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 		consideredStops: nodes.map((x) => x.stop.name),
 		allStops: all.length,
 		blocked,
-		open, // noch nicht geprüfte Teilstücke
+		open, // noch nicht geprüfte Teilstücke, die vielversprechendsten zuerst
 		complete: open.length === 0,
 	};
 }
 
-export {buildNodes, selectNodes, expectedTrains, matches, cheapestCombination, findSplit, lineKey, orderPairs};
+export {buildNodes, selectNodes, expectedTrains, matches, cheapestCombination, findSplit, summarizeSplit, lineKey, orderPairs};

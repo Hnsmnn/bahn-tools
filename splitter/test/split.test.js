@@ -1,7 +1,7 @@
 // Test der Split-Logik mit künstlichen Daten (keine echten DB-Preise).
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {findSplit, buildNodes, selectNodes, cheapestCombination, orderPairs} from '../split.js';
+import {findSplit, summarizeSplit, buildNodes, selectNodes, cheapestCombination, orderPairs} from '../split.js';
 
 const T = (h, m = 0) => new Date(Date.UTC(2027, 0, 10, h, m)).toISOString();
 const st = (id, name, arr, dep) => ({stop: {id, name}, plannedArrival: arr, plannedDeparture: dep});
@@ -79,7 +79,7 @@ test('Bei Ablehnung: sofort aufhören, Teilergebnis liefern, später fortsetzen'
 	assert.equal(resets, 1);
 	assert.equal(calls, 4); // 3 Antworten + 1 Ablehnung, danach keine weiteren Anfragen
 	assert.equal(first.best, 75); // A-B, B-C, C-D kamen zuerst
-	assert.deepEqual(first.open, ['A → C', 'B → D']); // A → D ist aus der Verbindungssuche bekannt
+	assert.deepEqual(first.open.map((o) => o.label).sort(), ['A → C', 'B → D']); // A → D ist aus der Verbindungssuche bekannt
 
 	let calls2 = 0;
 	const counting = {async journeys(...args) { calls2++; return mockClient.journeys(...args); }};
@@ -87,4 +87,38 @@ test('Bei Ablehnung: sofort aufhören, Teilergebnis liefern, später fortsetzen'
 	assert.equal(calls2, 2); // nur die offenen Teilstücke
 	assert.equal(second.complete, true);
 	assert.equal(second.best, 75);
+});
+
+test('Schwellenpreis für offene Teilstücke und Preis von Hand', async () => {
+	// Nur A-B (20), B-C (25), C-D (30) bekannt; Gesamt 100, beste Kombination 75.
+	let calls = 0;
+	const blockLater = {async journeys(...a) { calls++; if (calls > 3) { const e = new Error('HTTP 403'); e.response = {status: 403}; throw e; } return mockClient.journeys(...a); }};
+	const cache = new Map();
+	const r = await findSplit(blockLater, journey, {delayMs: 0, cache});
+	const ac = r.open.find((o) => o.label === 'A → C');
+	const bd = r.open.find((o) => o.label === 'B → D');
+	assert.equal(ac.threshold, 45); // 75 - (0 + 30)
+	assert.equal(bd.threshold, 55); // 75 - (20 + 0)
+	assert.equal(r.open[0].label, 'B → D'); // höchster Schwellenpreis zuerst
+	cache.set(bd.key, {price: 40, status: 'von Hand'});
+	const r2 = summarizeSplit(journey, {cache});
+	assert.equal(r2.best, 60); // A-B 20 + B-D 40
+	assert.equal(r2.segments[1].manual, true);
+	assert.deepEqual(r2.open.map((o) => o.label), ['A → C']);
+});
+
+test('Deutschlandticket: reine Nahverkehrs-Teilstücke kosten 0 € ohne Abfrage', async () => {
+	// Wie oben, aber C → D mit einem RE statt IC
+	const j2 = structuredClone(journey);
+	j2.legs[1].line = {name: 'IC 2', product: 'regional'};
+	const asked = [];
+	const client = {async journeys(from, to, opt) { asked.push(`${from}-${to}`); return mockClient.journeys(from, to, opt); }};
+	const r = await findSplit(client, j2, {delayMs: 0, deutschlandTicket: true});
+	assert.ok(!asked.includes('C-D'));
+	assert.equal(r.best, 45); // A-B 20 + B-C 25 + C-D 0
+	assert.equal(r.segments[2].dticket, true);
+	// Ohne Deutschlandticket wird C-D normal abgefragt
+	asked.length = 0;
+	await findSplit(client, j2, {delayMs: 0});
+	assert.ok(asked.includes('C-D'));
 });

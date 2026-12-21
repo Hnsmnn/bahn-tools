@@ -14,6 +14,8 @@ Der Ordner `app/` enthält eine Android-App mit **beiden** Werkzeugen. Gegenübe
 - Erinnerungen plant die App beim System ein; sie kommen auch bei geschlossener App und nach einem Neustart des Handys.
 - Der Split-Finder läuft direkt auf dem Handy, ohne Server. Standard ist „bahn.de im App-Browser“: Die App lädt bahn.de unsichtbar in Androids eingebautem Browser und stellt die Anfragen von dort, wie die Webseite selbst (`app/android/.../BahnWebPlugin.java`, `splitter/web-transport.js`). Hintergrund: Seit 2026 lehnt die DB Anfragen ab, die nicht von einem Browser oder der DB-App kommen (HTTP 452/403). Ob die DB den App-Browser durchlässt, ist nicht garantiert; das widerspricht möglicherweise ihren Nutzungsbedingungen. Nur privat und sparsam nutzen.
 
+**Split-Finder in der App:** Die DB lässt im App-Browser nur etwa 5 Preisabfragen kurz hintereinander zu und sperrt dann für längere Zeit. Die App fragt deshalb die nützlichsten Teilstücke zuerst ab. Für den Rest gibt es „Selbst prüfen“: ein Link zur ausgefüllten bahn.de-Suche, der Preis, unter dem sich das Teilstück lohnen würde, und ein Feld für den Preis. Mit „Ich habe ein Deutschlandticket“ zählen Teilstücke nur mit Nahverkehr als 0 € und werden nicht abgefragt.
+
 **Installieren:** Auf dem Handy https://github.com/Hnsmnn/bahn-tools/releases/latest/download/bahn-tools.apk öffnen, herunterladen und antippen. Android fragt einmal, ob der Browser Apps installieren darf. **Update:** Neue Version genauso installieren; die Daten bleiben erhalten.
 
 **Tickets aus der Web-App übernehmen:** In der Web-App „Sicherung herunterladen“, in der App „Sicherung einspielen“.
