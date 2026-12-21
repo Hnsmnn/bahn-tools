@@ -15,8 +15,8 @@ Laut bahn.de (FAQ „Zugbindung aufgehoben“) kann die Fahrt bis zu einem Jahr 
 ### Auf dem Handy nutzen
 Die App muss über HTTPS erreichbar sein, damit man sie installieren kann. Einfachste Variante: den Ordner `tracker/` kostenlos über GitHub Pages veröffentlichen. Die Tickets landen trotzdem **nur im Browser des Handys**, nicht auf dem Server; dort liegt nur der Programmcode.
 
-1. Ordner `tracker/` in ein GitHub-Repository legen, unter Settings → Pages veröffentlichen.
-2. Die Seite auf dem Handy öffnen. Android/Chrome: Menü → „Zum Startbildschirm hinzufügen“ bzw. „App installieren“. iPhone/Safari: Teilen → „Zum Home-Bildschirm“.
+1. Repository unter Settings → Pages veröffentlichen: Source „Deploy from a branch“, Branch `main`, Ordner `/ (root)`.
+2. Nach ein bis zwei Minuten `https://hnsmnn.github.io/bahn-tools/` auf dem Handy öffnen (leitet zum Tracker weiter). Android/Chrome: Menü → „Zum Startbildschirm hinzufügen“ bzw. „App installieren“. iPhone/Safari: Teilen → „Zum Home-Bildschirm“.
 
 Zum Ausprobieren am Rechner reicht `python3 -m http.server 8080` im Ordner `tracker/`, dann `http://localhost:8080` öffnen.
 
