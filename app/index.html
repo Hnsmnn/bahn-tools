@@ -146,18 +146,18 @@
 			</div>
 			<div class="grid">
 				<div><label for="sBahncard">BahnCard</label><select id="sBahncard"><option value="">keine</option><option value="25">BahnCard 25</option><option value="50">BahnCard 50</option></select></div>
-				<div><label for="sMax">Max. Trennpunkte</label><input id="sMax" type="number" min="2" max="20" value="10" inputmode="numeric"></div>
+				<div><label for="sMax">Max. Trennpunkte</label><input id="sMax" type="number" min="2" max="20" value="6" inputmode="numeric"></div>
 			</div>
 			<details style="margin-bottom:10px"><summary>Schnittstelle</summary>
 				<label for="sProfile" style="margin-top:8px">DB-Schnittstelle (bei Fehlern wechseln)</label>
 				<select id="sProfile"><option value="web">bahn.de im App-Browser (empfohlen)</option><option value="dbnav">DB Navigator (dbnav)</option><option value="dbweb">bahn.de (dbweb)</option><option value="db">DB Navigator + RIS (db)</option></select>
 			</details>
-			<p class="note">10 Trennpunkte = 45 Anfragen, etwa 1 Minute. Die App muss dabei geöffnet bleiben.</p>
+			<p class="note">6 Trennpunkte = 15 Anfragen, etwa 1 Minute; 10 Trennpunkte = 45 Anfragen, etwa 2 Minuten. Die App muss dabei geöffnet bleiben.</p>
 			<button id="sSearch" class="full">Verbindungen suchen</button>
 		</div>
 		<div class="card" id="sJourneysCard" hidden><div id="sJourneys"></div></div>
 		<div class="card" id="sProgressCard" hidden>
-			<div class="row" style="justify-content:space-between"><span id="sProgressText" class="muted">Starte …</span><button class="plain" id="sCancel">Abbrechen</button></div>
+			<div class="row" style="justify-content:space-between"><span id="sProgressText" class="muted">Starte …</span><span class="row"><button class="plain" id="sCopy">Protokoll kopieren</button><button class="plain" id="sCancel">Abbrechen</button></span></div>
 			<progress id="sProgress" value="0" max="1"></progress>
 			<div id="log"></div>
 		</div>

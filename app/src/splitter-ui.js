@@ -47,6 +47,7 @@ export function initSplitter() {
 	const picked = {sFrom: null, sTo: null};
 	let journeys = [];
 	let cancelled = false;
+	let logLines = [];
 
 	if (!webAvailable) $('#sProfile option[value="web"]').disabled = true;
 	$('#sProfile').value = localStorage.getItem('splitProfile2') || (webAvailable ? 'web' : 'dbnav');
@@ -115,6 +116,23 @@ export function initSplitter() {
 
 	$('#sCancel').addEventListener('click', () => { cancelled = true; });
 
+	// Protokoll in die Zwischenablage, z. B. um es zur Fehlersuche weiterzugeben
+	$('#sCopy').addEventListener('click', async () => {
+		const text = logLines.join('\n');
+		try {
+			await navigator.clipboard.writeText(text);
+		} catch {
+			const ta = document.createElement('textarea');
+			ta.value = text;
+			document.body.appendChild(ta);
+			ta.select();
+			document.execCommand('copy');
+			ta.remove();
+		}
+		$('#sCopy').textContent = 'Kopiert';
+		setTimeout(() => { $('#sCopy').textContent = 'Protokoll kopieren'; }, 2000);
+	});
+
 	$('#sJourneys').addEventListener('click', async (e) => {
 		const btn = e.target.closest('button[data-i]');
 		if (!btn) return;
@@ -126,24 +144,37 @@ export function initSplitter() {
 		$('#log').innerHTML = '';
 		$('#sProgress').value = 0;
 		try {
+			const web = $('#sProfile').value === 'web';
+			const eurTxt = (p) => p ? `${eur(p.amount)}${p.partialFare ? ' (Teilpreis)' : ''}` : 'ohne Preis';
+			logLines = [`Schnittstelle: ${$('#sProfile').value}`];
+			const log = (line) => { logLines.push(line); $('#log').insertAdjacentHTML('afterbegin', `<div>${esc(line)}</div>`); };
 			const result = await findSplit(client(), journey, {
-				maxStops: Math.min(Math.max(Number($('#sMax').value) || 10, 2), 20),
+				maxStops: Math.min(Math.max(Number($('#sMax').value) || 6, 2), 20),
 				queryOpts: opts,
 				shouldStop: () => cancelled,
+				// Im App-Browser langsamer fragen, damit es wie normales Suchen bleibt
+				delayMs: web ? 2500 : 1200,
+				onBlocked: web ? resetWeb : async () => {},
 			}, (ev) => {
 				if (ev.type === 'start') {
 					$('#sProgressText').textContent = `${ev.nodes.length} von ${ev.allStops} Halten als Trennpunkte, ${ev.requests} Anfragen …`;
 					$('#sProgress').max = ev.requests || 1;
+					log(`Verbindung: ${eurTxt(ev.journeyPrice)}; Trennpunkte: ${ev.nodes.join(', ')}`);
+				} else if (ev.type === 'pause') {
+					log(`${ev.label}: abgelehnt (HTTP ${ev.code}), bahn.de wird neu geladen, Pause ${ev.seconds} s …`);
+					$('#sProgressText').textContent = `Abgelehnt, warte ${ev.seconds} s …`;
 				} else if (ev.type === 'pair') {
 					$('#sProgress').value = ev.done;
 					$('#sProgressText').textContent = `Anfrage ${ev.done} von ${ev.total}`;
-					$('#log').insertAdjacentHTML('afterbegin', `<div>${esc(ev.label)}: ${ev.price != null ? eur(ev.price) : esc(ev.status)}</div>`);
+					log(`${ev.label}: ${ev.price != null ? eur(ev.price) : ev.status}`);
 				}
 			});
+			log(`Ergebnis: durchgehend ${eur(result.direct)}, beste Kombination ${eur(result.best)}`);
 			showResult(result);
-			$('#sProgressCard').hidden = true;
+			$('#sProgressText').textContent = 'Fertig.';
 		} catch (err) {
 			$('#sProgressText').textContent = cancelled ? 'Abgebrochen.' : 'Fehler: ' + friendlyError(err);
+			logLines.push('Abbruch: ' + (err?.message || String(err)));
 		} finally {
 			document.querySelectorAll('#sJourneys button').forEach((b) => { b.disabled = false; });
 		}

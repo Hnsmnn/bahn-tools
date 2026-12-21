@@ -58,3 +58,25 @@ test('findSplit findet A-B + B-C + C-D = 75 statt 100', async () => {
 	assert.deepEqual(r.segments.map((s) => `${s.from}-${s.to}`), ['A-B', 'B-C', 'C-D']);
 	assert.deepEqual(r.segments[2].trains, ['IC 2']);
 });
+
+test('Bei Ablehnung (403): Sitzung neu laden, Pause, erneut versuchen', async () => {
+	let calls = 0;
+	let resets = 0;
+	const blockingOnce = {
+		async journeys(from, to, opt) {
+			calls++;
+			if (calls === 1) { const e = new Error('HTTP 403'); e.response = {status: 403}; throw e; }
+			return mockClient.journeys(from, to, opt);
+		},
+	};
+	const events = [];
+	const r = await findSplit(blockingOnce, journey, {delayMs: 0, blockedPauseMs: 0, onBlocked: async () => { resets++; }}, (ev) => events.push(ev));
+	assert.equal(resets, 1);
+	assert.ok(events.some((e) => e.type === 'pause'));
+	assert.equal(r.best, 75);
+});
+
+test('Bricht ab, wenn die DB alles ablehnt', async () => {
+	const alwaysBlocked = {async journeys() { const e = new Error('HTTP 403'); e.response = {status: 403}; throw e; }};
+	await assert.rejects(findSplit(alwaysBlocked, journey, {delayMs: 0, blockedPauseMs: 0, maxConsecutiveErrors: 2}), /lehnt gerade alle Anfragen ab/);
+});

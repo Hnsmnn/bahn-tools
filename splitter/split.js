@@ -97,6 +97,17 @@ function matches(candidate, expKeys, plannedDep) {
 	return Math.abs(t(rides[0].plannedDeparture) - t(plannedDep)) <= 60 * 1000;
 }
 
+const hhmm = (iso) => {
+	const d = new Date(iso);
+	return isNaN(d) ? '?' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+// Kurzbeschreibung einer gefundenen Verbindung fürs Protokoll
+function describe(j) {
+	const rides = j.legs.filter(isRide);
+	const p = j.price ? `${j.price.amount}${j.price.partialFare ? ' Teilpreis' : ''}` : 'ohne Preis';
+	return `${rides.map(lineKey).join('+')} ab ${rides[0] ? hhmm(rides[0].plannedDeparture) : '?'} ${p}`;
+}
+
 function priceOf(j) {
 	if (!j.price || typeof j.price.amount !== 'number') return null;
 	if (j.price.partialFare) return null; // Teilpreis deckt nicht die ganze Strecke ab
@@ -129,6 +140,9 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 		delayMs = 1200, // inoffizielle API: ca. 60 Anfragen/Minute
 		queryOpts = {},
 		shouldStop = () => false,
+		onBlocked = async () => {}, // z. B. Browser-Sitzung neu laden
+		blockedPauseMs = 30000,
+		maxConsecutiveErrors = 4,
 	} = opts;
 
 	const all = buildNodes(journey);
@@ -136,7 +150,9 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 	const n = nodes.length;
 	const pairs = [];
 	for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) pairs.push([i, j]);
-	onProgress({type: 'start', nodes: nodes.map((x) => x.stop.name), allStops: all.length, requests: pairs.length});
+	onProgress({type: 'start', nodes: nodes.map((x) => x.stop.name), allStops: all.length, requests: pairs.length,
+		journeyPrice: journey.price || null});
+	let consecutiveErrors = 0;
 
 	const edges = new Map();
 	let done = 0;
@@ -163,11 +179,21 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 					results: 5,
 					stopovers: false,
 				});
-				const hit = (res.journeys || []).find((c) => matches(c, exp, a.plannedDeparture));
-				result = {hit};
+				const list = res.journeys || [];
+				const hit = list.find((c) => matches(c, exp, a.plannedDeparture));
+				result = {hit, found: list.slice(0, 3).map(describe)};
 			} catch (err) {
-				if (attempt === 1) result = {error: err.message || String(err)};
-				else await sleep(5000);
+				const code = err.response?.status;
+				const blocked = [403, 429, 452].includes(code);
+				if (attempt === 1) {
+					result = {error: (code ? `HTTP ${code}` : '') + (err.message && !String(err.message).startsWith('HTTP') ? ' ' + err.message : '')};
+				} else if (blocked) {
+					onProgress({type: 'pause', label, seconds: Math.round(blockedPauseMs / 1000), code});
+					await onBlocked();
+					await sleep(blockedPauseMs);
+				} else {
+					await sleep(5000);
+				}
 			}
 		}
 		done++;
@@ -175,10 +201,16 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 		if (price !== null) {
 			edges.set(`${i}-${j}`, {price, journey: result.hit});
 		}
-		onProgress({
-			type: 'pair', done, total: pairs.length, label,
-			price, status: result.error ? 'Fehler: ' + result.error : (result.hit ? (price === null ? 'kein Preis' : 'ok') : 'gleiche Züge nicht gefunden'),
-		});
+		let status;
+		if (result.error) status = 'Fehler: ' + result.error.trim();
+		else if (!result.hit) status = 'gleiche Züge nicht gefunden' + (result.found.length ? ` (erwartet ${exp.join('+')} ab ${hhmm(a.plannedDeparture)}, gefunden ${result.found.join('; ')})` : ' (keine Verbindungen)');
+		else if (price === null) status = result.hit.price?.partialFare ? 'nur Teilpreis' : 'kein Preis angegeben';
+		else status = 'ok';
+		onProgress({type: 'pair', done, total: pairs.length, label, price, status});
+		consecutiveErrors = result.error ? consecutiveErrors + 1 : 0;
+		if (consecutiveErrors >= maxConsecutiveErrors) {
+			throw new Error(`Die DB lehnt gerade alle Anfragen ab (${maxConsecutiveErrors}x hintereinander: ${result.error.trim()}). Bitte später erneut versuchen, am besten mit weniger Trennpunkten.`);
+		}
 		await sleep(delayMs);
 	}
 
