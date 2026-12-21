@@ -1,0 +1,14 @@
+{
+  "appId": "de.bahntools.app",
+  "appName": "Bahn-Tools",
+  "webDir": "dist",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_ticket",
+      "iconColor": "#0b5cad"
+    }
+  }
+}

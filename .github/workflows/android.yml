@@ -1,0 +1,72 @@
+# Baut die Android-App (app/) und veröffentlicht die APK als GitHub-Release.
+# Download-Link der neuesten Version:
+# https://github.com/Hnsmnn/bahn-tools/releases/latest/download/bahn-tools.apk
+name: Android-App bauen
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'tracker/**'
+      - 'splitter/split.js'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: Splitter-Logik testen
+        working-directory: splitter
+        run: npm ci && npm test
+
+      - name: Web-Teil bauen und ins Android-Projekt kopieren
+        run: npm run build && npx cap sync android
+
+      - name: APK bauen
+        working-directory: app/android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: APK umbenennen
+        run: cp android/app/build/outputs/apk/release/app-release.apk bahn-tools.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bahn-tools-apk
+          path: app/bahn-tools.apk
+
+      - name: Als Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "app-v1.0.${GITHUB_RUN_NUMBER}" bahn-tools.apk \
+            --title "Bahn-Tools App 1.0.${GITHUB_RUN_NUMBER}" \
+            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Auf dem Handy herunterladen und installieren." \
+            --latest

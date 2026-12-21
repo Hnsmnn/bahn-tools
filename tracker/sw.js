@@ -1,8 +1,8 @@
 // Service Worker: Offline-Betrieb und Erinnerungen im Hintergrund (soweit der Browser es erlaubt).
 importScripts('core.js');
 
-const CACHE = 'bahn-tickets-v1';
-const FILES = ['./', 'index.html', 'app.js', 'core.js', 'pdf-parse.js', 'manifest.webmanifest',
+const CACHE = 'bahn-tickets-v2';
+const FILES = ['./', 'index.html', 'app.js', 'web.js', 'core.js', 'pdf-parse.js', 'manifest.webmanifest',
 	'icon.svg', 'icon-192.png', 'icon-512.png', 'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs'];
 
 self.addEventListener('install', (e) => {
@@ -17,7 +17,14 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
 	if (e.request.method !== 'GET') return;
-	e.respondWith(caches.match(e.request, {ignoreSearch: true}).then((hit) => hit || fetch(e.request)));
+	// Erst Netz (damit Updates sofort ankommen), offline aus dem Cache.
+	e.respondWith(fetch(e.request).then((res) => {
+		if (res.ok && new URL(e.request.url).origin === self.location.origin) {
+			const copy = res.clone();
+			caches.open(CACHE).then((c) => c.put(e.request, copy));
+		}
+		return res;
+	}).catch(() => caches.match(e.request, {ignoreSearch: true})));
 });
 
 // Periodic Background Sync: nur Chrome/Edge auf Android/Desktop bei installierter App.

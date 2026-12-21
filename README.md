@@ -4,10 +4,25 @@ Zwei unabhängige Werkzeuge:
 
 | Ordner | Was | Läuft wo |
 |---|---|---|
+| `app/` | Android-App mit Tracker und Split-Finder | Android-Handy |
 | `tracker/` | Offene Tickets mit aufgehobener Zugbindung speichern, Erinnerung nach 6 Monaten und 14 Tage vor Ablauf | Handy (als installierbare Web-App), Daten nur auf dem Gerät |
 | `splitter/` | Prüft, ob Einzeltickets für Teilstrecken (gleiche Züge) günstiger sind | Eigener Rechner (Node.js), Bedienung im Browser |
 
-## Ticket-Tracker
+## Android-App (empfohlen)
+
+Der Ordner `app/` enthält eine Android-App mit **beiden** Werkzeugen. Gegenüber der Web-App:
+- Erinnerungen plant die App beim System ein; sie kommen auch bei geschlossener App und nach einem Neustart des Handys.
+- Der Split-Finder läuft direkt auf dem Handy und fragt die DB über die Internetverbindung des Handys ab, ohne Server.
+
+**Installieren:** Auf dem Handy https://github.com/Hnsmnn/bahn-tools/releases/latest/download/bahn-tools.apk öffnen, herunterladen und antippen. Android fragt einmal, ob der Browser Apps installieren darf. **Update:** Neue Version genauso installieren; die Daten bleiben erhalten.
+
+**Tickets aus der Web-App übernehmen:** In der Web-App „Sicherung herunterladen“, in der App „Sicherung einspielen“.
+
+**Bauen:** GitHub Actions (`.github/workflows/android.yml`) baut bei jeder Änderung an `app/`, `tracker/` oder `splitter/split.js` eine neue APK und veröffentlicht sie als Release. Lokal: `cd app && npm ci && npm run sync`, dann `android/` in Android Studio öffnen (Node.js 24, JDK 21).
+
+**Signatur:** Die APK wird mit `app/android/app/sideload.keystore` signiert (Passwort im Klartext in `app/android/app/build.gradle`). Das hält Updates installierbar, ist aber öffentlich: Installiere die App nur aus diesem Repository.
+
+## Ticket-Tracker (Web-App)
 
 ### Regel
 Laut bahn.de (FAQ „Zugbindung aufgehoben“) kann die Fahrt bis zu einem Jahr nach dem ursprünglichen Reisedatum nachgeholt werden. Die App rechnet: Ablauf = Reisedatum + 12 Monate, Erinnerung = Reisedatum + 6 Monate, zweite Erinnerung = 14 Tage vor Ablauf.
