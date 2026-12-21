@@ -12,7 +12,7 @@ Zwei unabhängige Werkzeuge:
 
 Der Ordner `app/` enthält eine Android-App mit **beiden** Werkzeugen. Gegenüber der Web-App:
 - Erinnerungen plant die App beim System ein; sie kommen auch bei geschlossener App und nach einem Neustart des Handys.
-- Der Split-Finder läuft direkt auf dem Handy und fragt die DB über die Internetverbindung des Handys ab, ohne Server.
+- Der Split-Finder läuft direkt auf dem Handy, ohne Server. Standard ist „bahn.de im App-Browser“: Die App lädt bahn.de unsichtbar in Androids eingebautem Browser und stellt die Anfragen von dort, wie die Webseite selbst (`app/android/.../BahnWebPlugin.java`, `splitter/web-transport.js`). Hintergrund: Seit 2026 lehnt die DB Anfragen ab, die nicht von einem Browser oder der DB-App kommen (HTTP 452/403). Ob die DB den App-Browser durchlässt, ist nicht garantiert; das widerspricht möglicherweise ihren Nutzungsbedingungen. Nur privat und sparsam nutzen.
 
 **Installieren:** Auf dem Handy https://github.com/Hnsmnn/bahn-tools/releases/latest/download/bahn-tools.apk öffnen, herunterladen und antippen. Android fragt einmal, ob der Browser Apps installieren darf. **Update:** Neue Version genauso installieren; die Daten bleiben erhalten.
 

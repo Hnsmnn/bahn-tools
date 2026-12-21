@@ -6,6 +6,8 @@ import {profile as dbnav} from 'db-vendo-client/p/dbnav/index.js';
 import {profile as dbweb} from 'db-vendo-client/p/dbweb/index.js';
 import {profile as db} from 'db-vendo-client/p/db/index.js';
 import {findSplit} from '../../splitter/split.js';
+import {withWebTransport} from '../../splitter/web-transport.js';
+import {webAvailable, webTransport, resetWeb} from './bahnweb.js';
 
 const PROFILES = {dbnav, dbweb, db};
 const $ = (s) => document.querySelector(s);
@@ -16,9 +18,10 @@ const time = (iso) => iso ? new Date(iso).toLocaleString('de-DE', {weekday: 'sho
 const clients = {};
 function client() {
 	const name = $('#sProfile').value;
-	localStorage.setItem('splitProfile', name);
+	localStorage.setItem('splitProfile2', name);
 	// enrichStations: false, weil die Stationsliste nur unter Node.js funktioniert
-	clients[name] ||= createClient(PROFILES[name], 'bahn-tools-app', {enrichStations: false});
+	const profile = name === 'web' ? withWebTransport(dbweb, webTransport) : PROFILES[name];
+	clients[name] ||= createClient(profile, 'bahn-tools-app', {enrichStations: false});
 	return clients[name];
 }
 
@@ -32,7 +35,10 @@ function queryOpts() {
 function friendlyError(err) {
 	const msg = err?.message || String(err);
 	const code = err?.response?.status;
-	if (code === 403 || code === 452 || code === 429) return `Die DB hat die Anfrage abgelehnt (${code}). Unter „Schnittstelle“ eine andere wählen oder später nochmal versuchen.`;
+	if (code === 403 || code === 452 || code === 429) {
+		if ($('#sProfile').value === 'web') resetWeb().catch(() => {});
+		return `Die DB hat die Anfrage abgelehnt (${code}). Später nochmal versuchen oder unter „Schnittstelle“ eine andere wählen.`;
+	}
 	if (/Failed to fetch|NetworkError|network/i.test(msg)) return 'Keine Verbindung zur DB-Schnittstelle. Internet prüfen oder unter „Schnittstelle“ eine andere wählen.';
 	return msg;
 }
@@ -42,7 +48,8 @@ export function initSplitter() {
 	let journeys = [];
 	let cancelled = false;
 
-	$('#sProfile').value = localStorage.getItem('splitProfile') || 'dbnav';
+	if (!webAvailable) $('#sProfile option[value="web"]').disabled = true;
+	$('#sProfile').value = localStorage.getItem('splitProfile2') || (webAvailable ? 'web' : 'dbnav');
 	const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0);
 	$('#sWhen').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
