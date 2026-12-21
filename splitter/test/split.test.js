@@ -1,7 +1,7 @@
 // Test der Split-Logik mit künstlichen Daten (keine echten DB-Preise).
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {findSplit, buildNodes, selectNodes, cheapestCombination} from '../split.js';
+import {findSplit, buildNodes, selectNodes, cheapestCombination, orderPairs} from '../split.js';
 
 const T = (h, m = 0) => new Date(Date.UTC(2027, 0, 10, h, m)).toISOString();
 const st = (id, name, arr, dep) => ({stop: {id, name}, plannedArrival: arr, plannedDeparture: dep});
@@ -59,24 +59,32 @@ test('findSplit findet A-B + B-C + C-D = 75 statt 100', async () => {
 	assert.deepEqual(r.segments[2].trains, ['IC 2']);
 });
 
-test('Bei Ablehnung (403): Sitzung neu laden, Pause, erneut versuchen', async () => {
+test('Reihenfolge: erst Nachbarstücke, dann längere', () => {
+	assert.deepEqual(orderPairs(4), [[0, 1], [1, 2], [2, 3], [0, 2], [1, 3], [0, 3]]);
+});
+
+test('Bei Ablehnung: sofort aufhören, Teilergebnis liefern, später fortsetzen', async () => {
 	let calls = 0;
 	let resets = 0;
-	const blockingOnce = {
+	const blockAfterThree = {
 		async journeys(from, to, opt) {
 			calls++;
-			if (calls === 1) { const e = new Error('HTTP 403'); e.response = {status: 403}; throw e; }
+			if (calls > 3) { const e = new Error('HTTP 403'); e.response = {status: 403}; throw e; }
 			return mockClient.journeys(from, to, opt);
 		},
 	};
-	const events = [];
-	const r = await findSplit(blockingOnce, journey, {delayMs: 0, blockedPauseMs: 0, onBlocked: async () => { resets++; }}, (ev) => events.push(ev));
+	const cache = new Map();
+	const first = await findSplit(blockAfterThree, journey, {delayMs: 0, cache, onBlocked: async () => { resets++; }});
+	assert.equal(first.blocked, 403);
 	assert.equal(resets, 1);
-	assert.ok(events.some((e) => e.type === 'pause'));
-	assert.equal(r.best, 75);
-});
+	assert.equal(calls, 4); // 3 Antworten + 1 Ablehnung, danach keine weiteren Anfragen
+	assert.equal(first.best, 75); // A-B, B-C, C-D kamen zuerst
+	assert.deepEqual(first.open, ['A → C', 'B → D']); // A → D ist aus der Verbindungssuche bekannt
 
-test('Bricht ab, wenn die DB alles ablehnt', async () => {
-	const alwaysBlocked = {async journeys() { const e = new Error('HTTP 403'); e.response = {status: 403}; throw e; }};
-	await assert.rejects(findSplit(alwaysBlocked, journey, {delayMs: 0, blockedPauseMs: 0, maxConsecutiveErrors: 2}), /lehnt gerade alle Anfragen ab/);
+	let calls2 = 0;
+	const counting = {async journeys(...args) { calls2++; return mockClient.journeys(...args); }};
+	const second = await findSplit(counting, journey, {delayMs: 0, cache});
+	assert.equal(calls2, 2); // nur die offenen Teilstücke
+	assert.equal(second.complete, true);
+	assert.equal(second.best, 75);
 });

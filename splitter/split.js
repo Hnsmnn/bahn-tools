@@ -134,38 +134,55 @@ function cheapestCombination(n, edges) {
 	return {total: Math.round(cost[n - 1] * 100) / 100, path};
 }
 
+// Reihenfolge der Abfragen: erst direkt aufeinanderfolgende Teilstücke, dann
+// längere. So gibt es schon nach n-1 Antworten eine vollständige Kombination,
+// auch wenn die DB danach blockt.
+function orderPairs(n) {
+	const pairs = [];
+	for (let span = 1; span < n; span++) {
+		for (let i = 0; i + span < n; i++) pairs.push([i, i + span]);
+	}
+	return pairs;
+}
+
+const BLOCK_CODES = [403, 429, 452];
+
 async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 	const {
 		maxStops = 10,
-		delayMs = 1200, // inoffizielle API: ca. 60 Anfragen/Minute
+		delayMs = 1200,
 		queryOpts = {},
 		shouldStop = () => false,
-		onBlocked = async () => {}, // z. B. Browser-Sitzung neu laden
-		blockedPauseMs = 30000,
+		onBlocked = async () => {}, // z. B. Browser-Sitzung für den nächsten Versuch neu laden
+		cache = new Map(), // Ergebnisse je Teilstück; mit derselben Map lässt sich eine Suche fortsetzen
 		maxConsecutiveErrors = 4,
 	} = opts;
 
 	const all = buildNodes(journey);
 	const nodes = selectNodes(all, maxStops);
 	const n = nodes.length;
-	const pairs = [];
-	for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) pairs.push([i, j]);
-	onProgress({type: 'start', nodes: nodes.map((x) => x.stop.name), allStops: all.length, requests: pairs.length,
-		journeyPrice: journey.price || null});
-	let consecutiveErrors = 0;
+	const optsKey = JSON.stringify(queryOpts);
+	const keyOf = (a, b) => `${a.stop.id}|${b.stop.id}|${a.plannedDeparture}|${optsKey}`;
 
-	const edges = new Map();
+	// Preis der Gesamtstrecke ist aus der Verbindungssuche bekannt: nicht erneut fragen.
+	const journeyPrice = priceOf(journey);
+	const pairs = orderPairs(n).filter(([i, j]) => !(i === 0 && j === n - 1 && journeyPrice !== null));
+	const todo = pairs.filter(([i, j]) => !cache.has(keyOf(nodes[i], nodes[j])));
+	onProgress({type: 'start', nodes: nodes.map((x) => x.stop.name), allStops: all.length,
+		requests: todo.length, cached: pairs.length - todo.length, journeyPrice: journey.price || null});
+
+	let consecutiveErrors = 0;
+	let blocked = null;
 	let done = 0;
-	for (const [i, j] of pairs) {
+	for (const [i, j] of todo) {
 		if (shouldStop()) throw new Error('abgebrochen');
 		const a = nodes[i];
 		const b = nodes[j];
 		const label = `${a.stop.name} → ${b.stop.name}`;
 		if (a.departLeg === null || b.arriveLeg === null) {
 			// Fußweg zwischen zwei Bahnhöfen ohne Zugfahrt
-			if (j === i + 1 && a.arriveLeg !== null && b.departLeg !== null) {
-				edges.set(`${i}-${j}`, {price: 0, walk: true});
-			}
+			const walk = j === i + 1 && a.arriveLeg !== null && b.departLeg !== null;
+			cache.set(keyOf(a, b), {price: walk ? 0 : null, walk, status: walk ? 'Fußweg' : 'keine Zugfahrt'});
 			done++;
 			continue;
 		}
@@ -184,37 +201,46 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 				result = {hit, found: list.slice(0, 3).map(describe)};
 			} catch (err) {
 				const code = err.response?.status;
-				const blocked = [403, 429, 452].includes(code);
-				if (attempt === 1) {
-					result = {error: (code ? `HTTP ${code}` : '') + (err.message && !String(err.message).startsWith('HTTP') ? ' ' + err.message : '')};
-				} else if (blocked) {
-					onProgress({type: 'pause', label, seconds: Math.round(blockedPauseMs / 1000), code});
-					await onBlocked();
-					await sleep(blockedPauseMs);
-				} else {
-					await sleep(5000);
+				if (BLOCK_CODES.includes(code)) {
+					// Kontingent erschöpft: nicht weiter fragen (macht es nur schlimmer), Teilergebnis liefern.
+					blocked = code;
+					break;
 				}
+				if (attempt === 1) result = {error: (err.message || String(err)).trim()};
+				else await sleep(5000);
 			}
+		}
+		if (blocked) {
+			onProgress({type: 'blocked', label, code: blocked});
+			await onBlocked();
+			break;
 		}
 		done++;
 		const price = result.hit ? priceOf(result.hit) : null;
-		if (price !== null) {
-			edges.set(`${i}-${j}`, {price, journey: result.hit});
-		}
 		let status;
-		if (result.error) status = 'Fehler: ' + result.error.trim();
+		if (result.error) status = 'Fehler: ' + result.error;
 		else if (!result.hit) status = 'gleiche Züge nicht gefunden' + (result.found.length ? ` (erwartet ${exp.join('+')} ab ${hhmm(a.plannedDeparture)}, gefunden ${result.found.join('; ')})` : ' (keine Verbindungen)');
 		else if (price === null) status = result.hit.price?.partialFare ? 'nur Teilpreis' : 'kein Preis angegeben';
 		else status = 'ok';
-		onProgress({type: 'pair', done, total: pairs.length, label, price, status});
+		// Fehler nicht zwischenspeichern, damit sie beim Fortsetzen erneut versucht werden
+		if (!result.error) cache.set(keyOf(a, b), {price, status});
+		onProgress({type: 'pair', done, total: todo.length, label, price, status});
 		consecutiveErrors = result.error ? consecutiveErrors + 1 : 0;
-		if (consecutiveErrors >= maxConsecutiveErrors) {
-			throw new Error(`Die DB lehnt gerade alle Anfragen ab (${maxConsecutiveErrors}x hintereinander: ${result.error.trim()}). Bitte später erneut versuchen, am besten mit weniger Trennpunkten.`);
-		}
+		if (consecutiveErrors >= maxConsecutiveErrors) break;
 		await sleep(delayMs);
 	}
 
-	const direct = edges.get(`0-${n - 1}`)?.price ?? priceOf(journey);
+	// Kanten aus allen bekannten Preisen (auch aus früheren Durchläufen)
+	const edges = new Map();
+	if (journeyPrice !== null) edges.set(`0-${n - 1}`, {price: journeyPrice});
+	for (const [i, j] of pairs) {
+		const c = cache.get(keyOf(nodes[i], nodes[j]));
+		if (c && c.price !== null && c.price !== undefined) edges.set(`${i}-${j}`, c);
+	}
+	const open = pairs.filter(([i, j]) => !cache.has(keyOf(nodes[i], nodes[j])))
+		.map(([i, j]) => `${nodes[i].stop.name} → ${nodes[j].stop.name}`);
+
+	const direct = journeyPrice ?? edges.get(`0-${n - 1}`)?.price ?? null;
 	const best = cheapestCombination(n, edges);
 	const segments = best ? best.path.map(([i, j]) => {
 		const e = edges.get(`${i}-${j}`);
@@ -234,7 +260,10 @@ async function findSplit(client, journey, opts = {}, onProgress = () => {}) {
 		segments,
 		consideredStops: nodes.map((x) => x.stop.name),
 		allStops: all.length,
+		blocked,
+		open, // noch nicht geprüfte Teilstücke
+		complete: open.length === 0,
 	};
 }
 
-export {buildNodes, selectNodes, expectedTrains, matches, cheapestCombination, findSplit, lineKey};
+export {buildNodes, selectNodes, expectedTrains, matches, cheapestCombination, findSplit, lineKey, orderPairs};

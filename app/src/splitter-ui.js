@@ -133,62 +133,74 @@ export function initSplitter() {
 		setTimeout(() => { $('#sCopy').textContent = 'Protokoll kopieren'; }, 2000);
 	});
 
-	$('#sJourneys').addEventListener('click', async (e) => {
-		const btn = e.target.closest('button[data-i]');
-		if (!btn) return;
-		const {journey, opts} = journeys[Number(btn.dataset.i)];
+	async function runSplit(idx, resume) {
+		const entry = journeys[idx];
+		entry.cache ||= new Map(); // bereits geprüfte Teilstücke dieser Verbindung
 		cancelled = false;
-		document.querySelectorAll('#sJourneys button').forEach((b) => { b.disabled = true; });
+		document.querySelectorAll('#sJourneys button, #sResult button').forEach((b) => { b.disabled = true; });
 		$('#sResultCard').hidden = true;
 		$('#sProgressCard').hidden = false;
-		$('#log').innerHTML = '';
+		if (!resume) { $('#log').innerHTML = ''; logLines = []; }
 		$('#sProgress').value = 0;
+		const web = $('#sProfile').value === 'web';
+		const eurTxt = (p) => p ? `${eur(p.amount)}${p.partialFare ? ' (Teilpreis)' : ''}` : 'ohne Preis';
+		const log = (line) => { logLines.push(line); $('#log').insertAdjacentHTML('afterbegin', `<div>${esc(line)}</div>`); };
+		log(`${resume ? 'Fortsetzen' : 'Start'} ${new Date().toLocaleTimeString('de-DE')}, Schnittstelle: ${$('#sProfile').value}`);
 		try {
-			const web = $('#sProfile').value === 'web';
-			const eurTxt = (p) => p ? `${eur(p.amount)}${p.partialFare ? ' (Teilpreis)' : ''}` : 'ohne Preis';
-			logLines = [`Schnittstelle: ${$('#sProfile').value}`];
-			const log = (line) => { logLines.push(line); $('#log').insertAdjacentHTML('afterbegin', `<div>${esc(line)}</div>`); };
-			const result = await findSplit(client(), journey, {
+			const result = await findSplit(client(), entry.journey, {
 				maxStops: Math.min(Math.max(Number($('#sMax').value) || 6, 2), 20),
-				queryOpts: opts,
+				queryOpts: entry.opts,
+				cache: entry.cache,
 				shouldStop: () => cancelled,
 				// Im App-Browser langsamer fragen, damit es wie normales Suchen bleibt
 				delayMs: web ? 2500 : 1200,
 				onBlocked: web ? resetWeb : async () => {},
 			}, (ev) => {
 				if (ev.type === 'start') {
-					$('#sProgressText').textContent = `${ev.nodes.length} von ${ev.allStops} Halten als Trennpunkte, ${ev.requests} Anfragen …`;
+					$('#sProgressText').textContent = `${ev.nodes.length} Trennpunkte, ${ev.requests} Anfragen offen …`;
 					$('#sProgress').max = ev.requests || 1;
-					log(`Verbindung: ${eurTxt(ev.journeyPrice)}; Trennpunkte: ${ev.nodes.join(', ')}`);
-				} else if (ev.type === 'pause') {
-					log(`${ev.label}: abgelehnt (HTTP ${ev.code}), bahn.de wird neu geladen, Pause ${ev.seconds} s …`);
-					$('#sProgressText').textContent = `Abgelehnt, warte ${ev.seconds} s …`;
+					log(`Verbindung: ${eurTxt(ev.journeyPrice)}; Trennpunkte: ${ev.nodes.join(', ')}; schon geprüft: ${ev.cached}, offen: ${ev.requests}`);
+				} else if (ev.type === 'blocked') {
+					log(`${ev.label}: abgelehnt (HTTP ${ev.code}). Die DB lässt gerade keine weiteren Abfragen zu, Suche pausiert.`);
 				} else if (ev.type === 'pair') {
 					$('#sProgress').value = ev.done;
 					$('#sProgressText').textContent = `Anfrage ${ev.done} von ${ev.total}`;
 					log(`${ev.label}: ${ev.price != null ? eur(ev.price) : ev.status}`);
 				}
 			});
-			log(`Ergebnis: durchgehend ${eur(result.direct)}, beste Kombination ${eur(result.best)}`);
-			showResult(result);
-			$('#sProgressText').textContent = 'Fertig.';
+			log(`Ergebnis: durchgehend ${eur(result.direct)}, beste Kombination ${eur(result.best)}${result.complete ? '' : `, offen: ${result.open.length}`}`);
+			showResult(result, idx);
+			$('#sProgressText').textContent = result.complete ? 'Fertig.' : 'Pausiert, Teilergebnis unten.';
 		} catch (err) {
 			$('#sProgressText').textContent = cancelled ? 'Abgebrochen.' : 'Fehler: ' + friendlyError(err);
 			logLines.push('Abbruch: ' + (err?.message || String(err)));
 		} finally {
-			document.querySelectorAll('#sJourneys button').forEach((b) => { b.disabled = false; });
+			document.querySelectorAll('#sJourneys button, #sResult button').forEach((b) => { b.disabled = false; });
 		}
+	}
+
+	$('#sJourneys').addEventListener('click', (e) => {
+		const btn = e.target.closest('button[data-i]');
+		if (btn) runSplit(Number(btn.dataset.i), false);
+	});
+	$('#sResult').addEventListener('click', (e) => {
+		const btn = e.target.closest('button[data-resume]');
+		if (btn) runSplit(Number(btn.dataset.resume), true);
 	});
 }
 
-function showResult(r) {
-	let html;
+function showResult(r, idx) {
+	let html = '';
+	if (!r.complete) {
+		html += `<p class="warn">Teilergebnis: ${r.open.length} Teilstück(e) noch nicht geprüft${r.blocked ? ', weil die DB weitere Abfragen gerade ablehnt' : ''}. In einigen Minuten „Fortsetzen“ tippen; bereits geprüfte Preise werden nicht erneut abgefragt.</p>
+			<button class="secondary" data-resume="${idx}" style="margin-bottom:10px">Fortsetzen</button>`;
+	}
 	if (r.best == null) {
-		html = '<p>Keine vollständige Kombination mit Preisen gefunden.</p>';
+		html += '<p>Noch keine vollständige Kombination mit Preisen.</p>';
 	} else if (r.segments.length <= 1 || (r.saving != null && r.saving <= 0)) {
-		html = `<p class="big">Kein Split günstiger.</p><p>Durchgehender Preis: <b>${eur(r.direct)}</b></p>`;
+		html += `<p class="big">${r.complete ? 'Kein Split günstiger.' : 'Bisher kein Split günstiger.'}</p><p>Durchgehender Preis: <b>${eur(r.direct)}</b></p>`;
 	} else {
-		html = (r.direct != null
+		html += (r.direct != null
 			? `<p class="big ok">${eur(r.best)} statt ${eur(r.direct)} (${eur(r.saving)} gespart)</p>`
 			: `<p class="big">${eur(r.best)}</p><p class="warn">Für die Gesamtstrecke gab es keinen Preis zum Vergleich.</p>`) +
 			`<p class="muted">${r.segments.length} Einzeltickets, jeweils mit genau diesen Zügen buchen:</p>` +
@@ -197,7 +209,8 @@ function showResult(r) {
 				<div class="muted">${time(s.departure)} → ${time(s.arrival)} · ${esc(s.trains.join(', '))}</div>
 			</div>`).join('');
 	}
-	html += `<p class="note">Geprüfte Trennpunkte: ${esc(r.consideredStops.join(', '))}</p>`;
+	html += `<p class="note">Trennpunkte: ${esc(r.consideredStops.join(', '))}</p>`;
+	if (!r.complete) html += `<p class="note">Noch offen: ${esc(r.open.join('; '))}</p>`;
 	$('#sResult').innerHTML = html;
 	$('#sResultCard').hidden = false;
 }
